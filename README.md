@@ -2,9 +2,10 @@
 
 A 2D particle and rigid-body simulator built with [raylib](https://www.raylib.com/).
 It started as a ball simulator with a uniform-grid broad phase. It now supports
-six interchangeable broad phases, multithreading and an optional GPU path, and
-four physics models: rigid bodies, an SPH fluid, Lennard-Jones molecules and
-N-body gravity.
+six interchangeable broad phases, multithreading and an optional GPU path,
+four physics models (rigid bodies, an SPH fluid, Lennard-Jones molecules and
+N-body gravity) and editable Bezier curves of any degree that act as solid
+surfaces.
 
 ## Building
 
@@ -42,7 +43,7 @@ The panel on the right always shows which **state** the simulator is in:
 | **PAUSED** | frozen | Step (N) advances one frame; Grab moves objects |
 | **EDITING** | frozen | edit tools add, draw and erase objects |
 
-Picking an edit tool (Ball, Rope, Blob, Box, Polygon, Wall, Erase) enters
+Picking an edit tool (Ball, Rope, Blob, Box, Polygon, Wall, Erase, Curve) enters
 EDITING automatically, and Space starts the simulation again. A tool that the
 current scene's physics model can't use is greyed out. Hovering it shows the
 reason in the hint bar at the bottom.
@@ -52,6 +53,7 @@ reason in the hint bar at the bottom.
 | Space | run / pause | E | edit mode on / off |
 | N, → | step one frame (paused) | R | reset the scene |
 | 1–0 | tools in toolbar order | G | broad-phase overlay |
+| B | Bezier curve tool | | |
 | C | colour mode | Tab | next panel tab |
 | H, F1 | help | Esc | close / cancel / leave edit |
 | Q | quit | | |
@@ -72,13 +74,42 @@ reason in the hint bar at the bottom.
 | Lennard-Jones crystal | LJ | crystallisation under gravity |
 | Galaxy (Barnes-Hut) | N-body | rotating disc, Barnes-Hut vs direct summation |
 | Galaxy collision | N-body | two discs and their tidal tails |
+| Bezier curves | Rigid | solid curves, live reshaping, de Casteljau construction |
 
 Command-line options: `./psim --help`.
+
+### Bezier curves
+
+A curve with n control points P0 … P(n−1) has degree n − 1 (up to 64 points).
+Curves are solid in the Rigid and SPH models: balls, shapes and fluid collide
+with them.
+
+| Action | How |
+|--------|-----|
+| start a curve | Curve tool (B): **New curve**, then click to place points |
+| add a point | click: extends the curve from the nearer end |
+| insert a point | click on a dashed edge of the control polygon |
+| move a point | drag its round handle (Curve tool, or Grab at any time) |
+| delete a point | right-click its handle, or use Erase |
+| same curve, one more point | **Degree +1** (degree elevation) |
+| finish the curve | Esc (the next click starts a new one) |
+
+Dragging a handle with Grab **while the simulation runs** reshapes the curve
+live. The curve moves to its new shape gradually over the substeps, with a
+velocity, so it pushes and carries what it touches instead of teleporting
+through it.
+
+The View tab shows the construction for the selected curve. de Casteljau's
+algorithm interpolates the control polygon at t, then interpolates those
+points again, until a single point is left: that point is B(t), and the last
+segment is the tangent. Animate t or scrub it by hand. The info card shows each
+control point's Bernstein weight B_i(t), the radius of curvature (the pink
+osculating circle), the speed |B′(t)| and the arc length.
 
 ## How it works
 
 ```
-src/core        Vec2/AABB math, struct-of-arrays particle storage, thread pool
+src/core        Vec2/AABB math, Bezier curves, struct-of-arrays particle storage, thread pool
 src/broadphase  Broadphase interface + 6 implementations
 src/physics     World: models, integrators, contacts, constraints, rigid bodies
 src/app         raylib/raygui front end, scenes, GPU path, video recording
@@ -155,6 +186,11 @@ dropped rather than spiralling, and the hint bar says so.
   * convex polygons: SAT with reference-face clipping and a sequential-impulse
     solver with rotation and friction
   * static obstacles and user-drawn walls
+  * Bezier curves, flattened (within 0.5 px) into a strip of thin convex
+    pieces with mitred joints. The joints are marked internal: they separate,
+    but they are never used as a contact face or corner. So balls and boxes
+    slide across them as smoothly as along one wall, and a ball squeezed into
+    the strip is pushed back out on the side it came from.
 * **SPH**: double-density relaxation (Clavet et al. 2005), solved Jacobi-style
   so it runs in parallel. Floating boxes interact with the fluid.
 * **Lennard-Jones**: shifted-force LJ potential with a 2.5σ cutoff, an optional
@@ -188,6 +224,7 @@ timeline with ffmpeg:
 
 ```sh
 python3 tools/record_demo.py --psim ./psim --out demo.mp4
+python3 tools/record_bezier_demo.py --psim ./psim --out bezier.mp4   # curves only
 ```
 
 ## Licences

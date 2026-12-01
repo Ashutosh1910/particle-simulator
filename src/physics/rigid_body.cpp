@@ -95,15 +95,19 @@ Body makeWallBody(Vec2 a, Vec2 b, float thickness, uint32_t color) {
 namespace {
 
 // Largest separation of b from any face of a (negative = overlapping on all faces).
-float maxSeparation(const Body& a, const Body& b, int& edge) {
+// `edge` receives the face of largest separation that may serve as a contact face
+// (-1 if none) and `edgeSep` its separation; internal faces only separate.
+float maxSeparation(const Body& a, const Body& b, int& edge, float& edgeSep) {
     float best = -FLT_MAX;
-    edge = 0;
+    edge = -1;
+    edgeSep = -FLT_MAX;
     for (size_t i = 0; i < a.world.size(); i++) {
         Vec2 n = a.normals[i], v = a.world[i];
         float s = FLT_MAX;
         for (Vec2 w : b.world) s = std::min(s, dot(n, w - v));
-        if (s > best) {
-            best = s;
+        best = std::max(best, s);
+        if (!a.isInternalEdge(i) && s > edgeSep) {
+            edgeSep = s;
             edge = (int)i;
         }
     }
@@ -124,16 +128,31 @@ int clipSegment(const Vec2 in[2], Vec2 out[2], Vec2 n, float offset) {
 
 int collidePolygons(const Body& a, const Body& b, Vec2& normal, ContactPoint out[2]) {
     int edgeA, edgeB;
-    float sepA = maxSeparation(a, b, edgeA);
-    if (sepA > 0) return 0;
-    float sepB = maxSeparation(b, a, edgeB);
-    if (sepB > 0) return 0;
+    float sepA, sepB;
+    if (maxSeparation(a, b, edgeA, sepA) > 0) return 0;
+    if (maxSeparation(b, a, edgeB, sepB) > 0) return 0;
+    if (edgeA < 0 && edgeB < 0) return 0;
 
     // prefer a's face unless b's is clearly better (avoids flip-flopping)
     const Body *ref = &a, *inc = &b;
     int refEdge = edgeA;
     bool flip = false;
-    if (sepB > sepA + 0.05f) {
+    if (edgeA < 0 || (edgeB >= 0 && sepB > sepA + 0.05f)) {
+        ref = &b; inc = &a; refEdge = edgeB; flip = true;
+    }
+    // Against a piece of a curve, a face of the other body is only a real contact
+    // face if it roughly faces one of the piece's own outer faces. Otherwise it is
+    // a "ghost" collision with a joint (the piece continues seamlessly into its
+    // neighbour) and would make things snag there: use the piece's face instead.
+    auto ghost = [](const Body& piece, Vec2 normalFromPiece) {
+        if (!piece.internalEdges) return false;
+        for (size_t i = 0; i < piece.normals.size(); i++)
+            if (!piece.isInternalEdge(i) && dot(piece.normals[i], normalFromPiece) > 0.5f) return false;
+        return true;
+    };
+    if (flip && edgeA >= 0 && ghost(a, -b.normals[edgeB])) {
+        ref = &a; inc = &b; refEdge = edgeA; flip = false;
+    } else if (!flip && edgeB >= 0 && ghost(b, -a.normals[edgeA])) {
         ref = &b; inc = &a; refEdge = edgeB; flip = true;
     }
     Vec2 refNormal = ref->normals[refEdge];
@@ -169,28 +188,51 @@ int collidePolygons(const Body& a, const Body& b, Vec2& normal, ContactPoint out
     return count;
 }
 
-bool collidePolygonCircle(const Body& a, Vec2 c, float r, Vec2& normal, ContactPoint& out) {
+bool collidePolygonCircle(const Body& a, Vec2 c, float r, Vec2& normal, ContactPoint& out, const Vec2* prevCenter) {
     size_t n = a.world.size();
     float best = -FLT_MAX;
-    int edge = 0;
+    int edge = -1;
     for (size_t i = 0; i < n; i++) {
         float s = dot(a.normals[i], c - a.world[i]);
         if (s > r) return false;
-        if (s > best) {
+        if (!a.isInternalEdge(i) && s > best) {
             best = s;
             edge = (int)i;
         }
     }
+    if (edge < 0) return false;
     Vec2 v1 = a.world[edge], v2 = a.world[(edge + 1) % n];
-    if (best < 1e-6f) {  // centre inside the polygon: push out through the closest face
+    if (best < 1e-6f) {  // centre inside the polygon: push out through the closest face...
+        if (prevCenter) {
+            // ...unless we know where the circle came from: then push it back out
+            // through a face it was outside of. Without this, a circle squeezed past
+            // the middle of a thin wall would be pushed out of the far side.
+            float came = -FLT_MAX;
+            int cameEdge = -1;
+            for (size_t i = 0; i < n; i++) {
+                if (a.isInternalEdge(i) || dot(a.normals[i], *prevCenter - a.world[i]) <= 0) continue;
+                float si = dot(a.normals[i], c - a.world[i]);
+                if (si > came) {
+                    came = si;
+                    cameEdge = (int)i;
+                }
+            }
+            if (cameEdge >= 0) {
+                best = came;
+                edge = cameEdge;
+            }
+        }
         normal = a.normals[edge];
         out = {c - normal * best, r - best};
         return true;
     }
     float u1 = dot(c - v1, v2 - v1), u2 = dot(c - v2, v1 - v2);
+    // a vertex shared with an internal edge is no real corner (the neighbouring
+    // piece continues the face), so the face itself is the contact there
+    bool v1Real = !a.isInternalEdge((edge + n - 1) % n), v2Real = !a.isInternalEdge((edge + 1) % n);
     Vec2 corner;
-    if (u1 <= 0) corner = v1;
-    else if (u2 <= 0) corner = v2;
+    if (u1 <= 0 && v1Real) corner = v1;
+    else if (u2 <= 0 && v2Real) corner = v2;
     else {
         normal = a.normals[edge];
         out = {c - normal * best, r - best};

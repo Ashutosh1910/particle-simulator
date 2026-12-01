@@ -3,6 +3,7 @@
 #include <vector>
 
 #include "../broadphase/broadphase.h"
+#include "../core/bezier.h"
 #include "../core/particles.h"
 #include "../core/thread_pool.h"
 #include "rigid_body.h"
@@ -81,6 +82,14 @@ struct SoftBody {
     float stiffness;        // 0..1
 };
 
+// A solid Bezier curve (any degree) that particles and shapes collide with in
+// the Rigid and SPH models. It is approximated by thin static pieces.
+struct Curve {
+    std::vector<Vec2> ctrl;  // control points: the curve has degree ctrl.size() - 1
+    float thickness = 10;
+    uint32_t color = 0;
+};
+
 // Mouse attract / repel field applied to everything within `radius`.
 struct MouseForce {
     bool active = false;
@@ -120,6 +129,7 @@ public:
     std::vector<Link> links;
     std::vector<SoftBody> softBodies;
     std::vector<Body> bodies;
+    std::vector<Curve> curves;
     MouseForce mouse;
 
     // Advances the simulation by params.dt * params.timeScale.
@@ -163,6 +173,20 @@ public:
     int grabbedParticle() const { return grab_.kind == GrabKind::Particle ? grab_.index : -1; }
     int grabbedBody() const { return grab_.kind == GrabKind::Body ? grab_.index : -1; }
     Vec2 grabAnchorWorld() const;
+
+    // Curve colliders follow `curves`. If a curve's control points change while time
+    // runs, the next step moves the curve to its new shape gradually (over the
+    // substeps), so it sweeps and pushes what it touches. After editing curves
+    // while time is frozen, call snapCurves() to put the colliders in place at once.
+    // Adding or removing points, curves or changing the thickness always snaps.
+    void snapCurves();
+    // The static pieces approximating the curves, as the physics sees them.
+    const std::vector<Body>& curveColliders() const { return curveBodies_; }
+    // Appends the pieces for one curve: a strip of convex quads (mitred joints)
+    // with round-ish caps. velocityCtrl (optional, same size as ctrl) gives the
+    // control points' velocities; each piece gets the curve's velocity there.
+    static void buildCurveCollider(const std::vector<Vec2>& ctrl, float thickness, uint32_t color,
+                                   const std::vector<Vec2>* velocityCtrl, std::vector<Body>& out);
 
     const StepStats& stats() const { return stats_; }
     const Diagnostics& diagnostics() const { return diag_; }
@@ -208,6 +232,10 @@ private:
     void computeForces();  // LJ / N-body accelerations into p.ax/p.ay
     void computeLennardJones(double& potential, long long& interactions);
     void applyThermostat(float h);
+    // curves: returns true if some curve moves during this step
+    bool beginCurveStep();
+    // colliders at blend s (0..1) from the last placed shape to the current one
+    void placeCurves(float s, float frameDt);
 
     ThreadPool pool_;
     std::unique_ptr<Broadphase> broadphase_;
@@ -235,6 +263,12 @@ private:
     float forceKey_[7] = {};  // force-law parameters the cached accelerations were computed with
     std::vector<float> gmass_;  // gravitational masses for the current force evaluation
     double forcePotential_ = 0;
+    struct CurveState {
+        std::vector<Vec2> ctrl;  // control points the colliders were last placed for
+        float thickness;
+    };
+    std::vector<CurveState> curvePlaced_;
+    std::vector<Body> curveBodies_;
     Grab grab_;
     double time_ = 0;
     long long steps_ = 0;

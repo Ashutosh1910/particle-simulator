@@ -13,7 +13,8 @@
 //   Editing - frozen; edit tools add, draw and erase objects
 enum class RunState { Running, Paused, Editing };
 
-enum class Tool { Grab, Attract, Repel, Ball, Rope, Blob, Box, Polygon, Wall, Erase, Count };
+// Tools in toolbar order. Ball and everything after it are edit tools.
+enum class Tool { Grab, Attract, Repel, Ball, Rope, Blob, Box, Polygon, Wall, Erase, Curve, Count };
 enum class ColorMode { Base, Speed, Density };
 enum class Tab { Physics, Performance, View };
 
@@ -76,6 +77,27 @@ private:
     void spawnRope(Vec2 a, Vec2 b);
     void spawnShape(Vec2 pos, bool polygon);
 
+    // ---- Bezier curves (curves.cpp)
+    struct CurveHandle {
+        int curve = -1, point = -1;
+        bool valid() const { return curve >= 0; }
+    };
+    CurveHandle pickCurveHandle(Vec2 pos) const;
+    // Edge k of the selected curve's control polygon (between points k and k+1)
+    // within reach of pos, or -1; `at` receives the closest point on it.
+    int pickControlEdge(Vec2 pos, Vec2* at) const;
+    void curveToolPress(Vec2 pos);
+    void deleteCurvePoint(CurveHandle h);
+    void eraseCurvePoints(Vec2 pos, float radius);
+    void moveCurveHandle(Vec2 pos);
+    void curvesEdited();  // colliders jump to the new shape while time is frozen
+    bool hasSelectedCurve() const { return selectedCurve_ >= 0 && selectedCurve_ < (int)world_.curves.size(); }
+    void drawCurves();
+    void drawCurveHandles();
+    void drawCurveConstruction();
+    void drawCurveCard();
+    float drawCurveToolSection(float y);
+    float drawCurveViewGroup(float y);
     // ---- drawing (render.cpp)
     void drawWorld();
     void drawStructureOverlay();
@@ -154,6 +176,16 @@ private:
     float eraseRadius_ = 30;
     bool ropePinned_ = true;
     float starMass_ = 200;
+    float curveThickness_ = 10;
+
+    // Bezier curves
+    int selectedCurve_ = -1;      // curve the Curve tool extends and the construction shows
+    CurveHandle curveDrag_;       // handle being dragged
+    bool showConstruction_ = true;
+    bool showCurveCard_ = true;
+    bool animateT_ = true;
+    float curveT_ = 0.35f;        // parameter shown by the construction
+    float curveTDir_ = 1;
 
     // mouse interaction state
     bool dragging_ = false;

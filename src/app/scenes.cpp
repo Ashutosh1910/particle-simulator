@@ -21,6 +21,7 @@ enum SceneId {
     LJCrystal,
     Galaxy,
     GalaxyCollision,
+    BezierCurves,
 };
 
 struct Rng {
@@ -161,6 +162,8 @@ const std::vector<SceneInfo>& sceneList() {
          "A rotating disc of stars around a heavy core.\nToggle Barnes-Hut vs direct O(n^2) in Physics.", 4000, 200, 40000},
         {"Galaxy collision", PhysicsModel::NBody,
          "Two discs on a collision course. Tidal tails form\nas they pass through each other.", 3000, 200, 40000},
+        {"Bezier curves", PhysicsModel::Rigid,
+         "Solid Bezier curves. Drag the round handles while it\nruns; Curve tool (B) adds and deletes points.", 600, 50, 1000},
     };
     return scenes;
 }
@@ -308,6 +311,31 @@ void loadScene(World& w, int scene, int count, unsigned seed) {
                 if (y < B.minY + 5 || y > B.maxY - 5) break;
                 w.addParticle({x, y}, {rng.normal(vT), rng.normal(vT)}, 4, paletteColor(6), 0, 1.0f);
             }
+            break;
+        }
+        case BezierCurves: {
+            P.restitution = 0.3f;
+            P.friction = 0.05f;
+            auto at = [&](float fx, float fy) { return Vec2{B.minX + W * fx, B.minY + H * fy}; };
+            // a six-point (degree 5) valley across the world and a cubic S-ramp above it;
+            // every control point stays inside the world so it can be dragged
+            Curve valley;
+            // its ends touch the side walls so nothing can drop past them to the floor
+            valley.ctrl = {{B.minX + 8, B.minY + H * 0.32f}, at(0.12f, 0.97f), at(0.38f, 0.55f), at(0.62f, 0.99f), at(0.88f, 0.80f),
+                           {B.maxX - 8, B.minY + H * 0.30f}};
+            valley.thickness = 12;
+            valley.color = packRGBA(98, 118, 150);
+            Curve ramp;
+            ramp.ctrl = {at(0.10f, 0.10f), at(0.42f, 0.12f), at(0.26f, 0.46f), at(0.58f, 0.38f)};
+            ramp.thickness = 10;
+            ramp.color = packRGBA(140, 110, 150);
+            w.curves.push_back(valley);
+            w.curves.push_back(ramp);
+            // balls in a block above the ramp, sized so that all of them fit
+            AABB area{B.minX + W * 0.16f, B.minY + 4, B.minX + W * 0.52f, B.minY + H * 0.15f};
+            float spacing = 0.9f * std::sqrt(area.width() * area.height() / count);  // slack for rounding
+            float r = std::clamp(spacing / 2.3f, 3.0f, 7.0f);  // tiny balls in a deep pile could be squeezed through the curve
+            fillLattice(w, rng, area, count, 2.3f * r, 0.7f * r, r, 0, 0);
             break;
         }
         case Galaxy:

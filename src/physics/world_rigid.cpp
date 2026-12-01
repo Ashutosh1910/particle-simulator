@@ -24,7 +24,7 @@ struct RigidContact {
 }  // namespace
 
 void World::stepBodies(float h) {
-    if (bodies.empty()) return;
+    if (bodies.empty() && curveBodies_.empty()) return;
     if (params.model != PhysicsModel::Rigid && params.model != PhysicsModel::SPH) return;
     auto t0 = std::chrono::steady_clock::now();
     const Vec2 g = params.gravity;
@@ -61,10 +61,13 @@ void World::stepBodies(float h) {
     auto add = [&](int a, int b, Other type, Vec2 n, const ContactPoint& cp) {
         contacts.push_back({a, b, type, n, cp.point, cp.depth, {}, {}, 0, 0, 0, 0, 0});
     };
-    int nb = (int)bodies.size();
-    for (int i = 0; i < nb; i++) {
-        for (int j = i + 1; j < nb; j++) {
-            const Body &A = bodies[i], &B = bodies[j];
+    // curve pieces are static bodies stored after the user's bodies
+    const int nb = (int)bodies.size();
+    const int total = nb + (int)curveBodies_.size();
+    auto bodyAt = [&](int i) -> Body& { return i < nb ? bodies[i] : curveBodies_[i - nb]; };
+    for (int i = 0; i < total; i++) {
+        for (int j = i + 1; j < total; j++) {
+            const Body &A = bodyAt(i), &B = bodyAt(j);
             if (A.isStatic() && B.isStatic()) continue;
             float rr = A.boundRadius + B.boundRadius;
             if (lengthSq(A.pos - B.pos) > rr * rr) continue;
@@ -96,8 +99,8 @@ void World::stepBodies(float h) {
         }
         float margin = maxR + maxV * h + 1.0f;
         std::vector<int> found;
-        for (int i = 0; i < nb; i++) {
-            const Body& A = bodies[i];
+        for (int i = 0; i < total; i++) {
+            const Body& A = bodyAt(i);
             AABB box = A.aabb();
             box = {box.minX - margin, box.minY - margin, box.maxX + margin, box.maxY + margin};
             found.clear();
@@ -106,7 +109,11 @@ void World::stepBodies(float h) {
                 if (A.isStatic() && p.invMass[j] == 0) continue;
                 Vec2 n;
                 ContactPoint cp;
-                if (collidePolygonCircle(A, {p.x[j], p.y[j]}, p.radius[j], n, cp)) add(i, j, Other::Particle, n, cp);
+                // a static piece doesn't move, so where the particle started this
+                // substep tells which side of it the particle belongs on
+                Vec2 prev{p.px[j], p.py[j]};
+                if (collidePolygonCircle(A, {p.x[j], p.y[j]}, p.radius[j], n, cp, A.isStatic() ? &prev : nullptr))
+                    add(i, j, Other::Particle, n, cp);
             }
         }
     }
@@ -119,21 +126,21 @@ void World::stepBodies(float h) {
     // ---- helpers to treat the three kinds of "b" uniformly
     auto velAt = [&](const RigidContact& c, bool isA) -> Vec2 {
         if (isA) {
-            const Body& A = bodies[c.a];
+            const Body& A = bodyAt(c.a);
             return A.vel + cross(A.angVel, c.rA);
         }
         switch (c.type) {
-            case Other::Body: return bodies[c.b].vel + cross(bodies[c.b].angVel, c.rB);
+            case Other::Body: return bodyAt(c.b).vel + cross(bodyAt(c.b).angVel, c.rB);
             case Other::Particle: return {p.vx[c.b], p.vy[c.b]};
             default: return {0, 0};
         }
     };
     auto applyImpulse = [&](const RigidContact& c, Vec2 P) {  // +P on b, -P on a
-        Body& A = bodies[c.a];
+        Body& A = bodyAt(c.a);
         A.vel -= P * A.invMass;
         A.angVel -= A.invInertia * cross(c.rA, P);
         if (c.type == Other::Body) {
-            Body& B = bodies[c.b];
+            Body& B = bodyAt(c.b);
             B.vel += P * B.invMass;
             B.angVel += B.invInertia * cross(c.rB, P);
         } else if (c.type == Other::Particle) {
@@ -142,18 +149,18 @@ void World::stepBodies(float h) {
         }
     };
     auto invMassB = [&](const RigidContact& c) {
-        if (c.type == Other::Body) return bodies[c.b].invMass;
+        if (c.type == Other::Body) return bodyAt(c.b).invMass;
         if (c.type == Other::Particle) return p.invMass[c.b];
         return 0.0f;
     };
-    auto invInertiaB = [&](const RigidContact& c) { return c.type == Other::Body ? bodies[c.b].invInertia : 0.0f; };
+    auto invInertiaB = [&](const RigidContact& c) { return c.type == Other::Body ? bodyAt(c.b).invInertia : 0.0f; };
 
     const float e = params.restitution, mu = params.friction;
     const float restSpeed = 2.0f * length(g) * h + 1e-3f;
     for (RigidContact& c : contacts) {
-        const Body& A = bodies[c.a];
+        const Body& A = bodyAt(c.a);
         c.rA = c.point - A.pos;
-        c.rB = c.type == Other::Body ? c.point - bodies[c.b].pos : Vec2{0, 0};
+        c.rB = c.type == Other::Body ? c.point - bodyAt(c.b).pos : Vec2{0, 0};
         Vec2 t{c.n.y, -c.n.x};
         float wA = A.invMass, iA = A.invInertia, wB = invMassB(c), iB = invInertiaB(c);
         float rnA = cross(c.rA, c.n), rnB = cross(c.rB, c.n);
@@ -188,16 +195,21 @@ void World::stepBodies(float h) {
     }
 
     // ---- position correction: push overlapping shapes apart (split by mass)
+    // Half the overlap per substep keeps stacks of bodies calm. A particle against a
+    // static piece (wall, obstacle, curve) is corrected fully: the piece can't move,
+    // and in a deep pile the balls above would otherwise squeeze the bottom ones
+    // through a thin wall faster than half-corrections push them back.
     const float slop = 0.3f, beta = 0.5f;
     for (const RigidContact& c : contacts) {
-        float C = std::max(c.depth - slop, 0.0f) * beta;
+        bool hard = c.type == Other::Particle && bodyAt(c.a).isStatic();
+        float C = std::max(c.depth - slop, 0.0f) * (hard ? 1.0f : beta);
         if (C == 0 || c.massN == 0) continue;
         Vec2 P = c.n * (C * c.massN);
-        Body& A = bodies[c.a];
+        Body& A = bodyAt(c.a);
         A.pos -= P * A.invMass;
         A.angle -= A.invInertia * cross(c.rA, P);
         if (c.type == Other::Body) {
-            Body& B = bodies[c.b];
+            Body& B = bodyAt(c.b);
             B.pos += P * B.invMass;
             B.angle += B.invInertia * cross(c.rB, P);
         } else if (c.type == Other::Particle) {

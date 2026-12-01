@@ -140,6 +140,7 @@ void App::drawWorld() {
             DrawLineEx({body.pos.x, body.pos.y}, {tip.x, tip.y}, 1.5f, Color{255, 255, 255, 120});
         }
     }
+    drawCurves();
 
     // particles: one textured quad each (much cheaper than tessellated circles)
     float speedScale = 1.0f;
@@ -181,6 +182,10 @@ void App::drawWorld() {
     for (int i = 0; i < p.size(); i++)
         if (p.invMass[i] == 0 && i != world_.grabbedParticle())
             DrawRectangleLinesEx({p.x[i] - 4, p.y[i] - 4, 8, 8}, 1.5f, Color{255, 220, 120, 255});
+
+    // curve handles and the construction go over the particles so they stay visible
+    drawCurveConstruction();
+    drawCurveHandles();
 
     if (world_.isGrabbing()) {
         Vec2 a = world_.grabAnchorWorld();
@@ -282,9 +287,29 @@ void App::drawToolPreview() {
         case Tool::Polygon:
             DrawPolyLines(m, polygonSides_, shapeSize_ / 2, 0, ghost);
             break;
-        case Tool::Grab: {
-            if (world_.isGrabbing() || movingBody_ >= 0 || movingParticle_ >= 0) break;
+        case Tool::Curve: {
+            if (curveDrag_.valid()) break;
             Vec2 mp{m.x, m.y};
+            if (pickCurveHandle(mp).valid()) break;  // the handle itself lights up
+            Vec2 at;
+            if (pickControlEdge(mp, &at) >= 0) {
+                DrawCircleLinesV({at.x, at.y}, 7, Color{255, 230, 120, 230});
+                DrawLineEx({at.x - 4, at.y}, {at.x + 4, at.y}, 2, Color{255, 230, 120, 230});
+                DrawLineEx({at.x, at.y - 4}, {at.x, at.y + 4}, 2, Color{255, 230, 120, 230});
+            } else if (hasSelectedCurve() && !world_.curves[selectedCurve_].ctrl.empty()) {
+                const auto& ctrl = world_.curves[selectedCurve_].ctrl;
+                Vec2 end = ctrl.size() >= 2 && lengthSq(mp - ctrl.front()) < lengthSq(mp - ctrl.back()) ? ctrl.front() : ctrl.back();
+                DrawLineEx({end.x, end.y}, m, 1.2f, ghost);
+                DrawCircleV(m, 6, ghost);
+            } else {
+                DrawCircleV(m, 6, ghost);
+            }
+            break;
+        }
+        case Tool::Grab: {
+            if (world_.isGrabbing() || movingBody_ >= 0 || movingParticle_ >= 0 || curveDrag_.valid()) break;
+            Vec2 mp{m.x, m.y};
+            if (pickCurveHandle(mp).valid()) break;
             int body = world_.pickBody(mp);
             if (body >= 0) {
                 outline(world_.bodies[body].world, Color{255, 230, 120, 200}, 2);
@@ -317,7 +342,10 @@ const char* App::hintText() const {
     PhysicsModel model = world_.params.model;
     switch (tool_) {
         case Tool::Grab:
-            if (running) return "Grab: drag a ball or shape to pull it, release to throw.   Space pause  |  E edit  |  H help";
+            if (running)
+                return world_.curves.empty()
+                           ? "Grab: drag a ball or shape to pull it, release to throw.   Space pause  |  E edit  |  H help"
+                           : "Grab: drag a ball or shape, or a curve handle to reshape the curve live.   Space pause  |  H help";
             return state_ == RunState::Editing ? "Move: drag an object to reposition it.   Space runs the simulation"
                                                : "Paused. Drag to move objects, N steps one frame, Space resumes.";
         case Tool::Attract:
@@ -337,7 +365,11 @@ const char* App::hintText() const {
         case Tool::Box: return "Box: click to place.   Space runs the simulation";
         case Tool::Polygon: return "Polygon: click to place a convex polygon.   Space runs the simulation";
         case Tool::Wall: return "Wall: drag to draw a static wall.   Space runs the simulation";
-        case Tool::Erase: return "Erase: hold the left button over particles and shapes.   Space runs the simulation";
+        case Tool::Erase: return "Erase: hold the left button over particles, shapes and curve points.   Space runs the simulation";
+        case Tool::Curve:
+            return hasSelectedCurve()
+                       ? "Curve: click adds a control point (on a dashed edge: inserts), drag moves, right-click deletes.   Esc: new curve"
+                       : "Curve: click to place the first control point of a new curve.   Space runs the simulation";
         default: return "";
     }
 }
@@ -376,7 +408,7 @@ void App::drawCaption() {
 }
 
 void App::drawHelpOverlay() {
-    float w = 660, h = 580;
+    float w = 660, h = 630;
     float x = worldRect_.x + (worldRect_.width - w) / 2, y = worldRect_.y + (worldRect_.height - h) / 2;
     DrawRectangle(0, 0, GetScreenWidth(), GetScreenHeight(), Color{0, 0, 0, 120});
     DrawRectangleRounded({x, y, w, h}, 0.04f, 8, Color{32, 36, 46, 250});
@@ -392,12 +424,14 @@ void App::drawHelpOverlay() {
         "Keys:",
         "   Space  run / pause          E  edit mode on / off       N  step (paused)",
         "   R      reset the scene      G  broad-phase overlay      C  colour mode",
-        "   1-0    tools in toolbar order                           Tab  next panel tab",
+        "   1-0    tools in toolbar order    B  Bezier curve tool    Tab  next panel tab",
         "   H      this help            Esc  close / cancel        Q  quit",
         "",
         "Scenes pick a physics model: rigid bodies, SPH fluid, Lennard-Jones",
         "molecules or N-body gravity. Each model shows its own settings in the",
         "Physics tab; tools that a model can't use are greyed out with a reason.",
+        "Bezier curves (Rigid / SPH) are solid: drag their handles while running",
+        "and they push what they hit. View tab: de Casteljau construction.",
         "",
         "Performance tab: switch the broad phase (how candidate pairs are found),",
         "thread count and GPU compute, and compare all broad phases on the",

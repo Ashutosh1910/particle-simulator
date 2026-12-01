@@ -16,8 +16,8 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from demo_driver import Driver  # noqa: E402
 
 # ---- layout of the 1600x900 window (see src/app/ui.cpp) -----------------------
-TOOLS = {"grab": 60, "attract": 170, "repel": 280, "ball": 412, "rope": 522, "blob": 632,
-         "box": 742, "polygon": 852, "wall": 962, "erase": 1072}
+TOOLS = {"grab": 59, "attract": 167, "repel": 275, "ball": 405, "rope": 513, "blob": 621,
+         "box": 729, "polygon": 837, "wall": 945, "erase": 1053, "curve": 1161}
 TOOL_Y = 23
 BTN_RUN, BTN_STEP, BTN_EDIT, BTN_RESET = (1277, 100), (1365, 100), (1455, 100), (1542, 100)
 SCENE_DROPDOWN = (1410, 194)
@@ -32,7 +32,7 @@ TEAR_CHECKBOX = (1244, TAB_TOP + 237 + 11)  # Physics tab, Rigid model
 LJ_TEMPERATURE_Y = TAB_TOP + 133 + 11       # Physics tab, Lennard-Jones
 DENSITY_TOGGLE = (1549, TAB_TOP + 13)       # View tab colour mode
 SCENES = {"ball pit": 0, "elastic gas": 1, "mixed sizes": 2, "stress": 3, "cloth": 4, "soft": 5, "boxes": 6,
-          "sph": 7, "lj gas": 8, "lj crystal": 9, "galaxy": 10, "collision": 11}
+          "sph": 7, "lj gas": 8, "lj crystal": 9, "galaxy": 10, "collision": 11, "bezier": 12}
 BROADPHASES = {"grid": 0, "hash": 1, "quadtree": 2, "sap": 3, "bvh": 4, "brute": 5}
 
 

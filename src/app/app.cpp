@@ -170,6 +170,12 @@ void App::frame() {
         while (!caption_.empty() && (caption_.back() == '\n' || caption_.back() == ' ')) caption_.pop_back();
     }
     float frameTime = recording() ? 1.0f / 60.0f : GetFrameTime();
+    if (animateT_) {
+        // the construction sweeps t back and forth (real time, so it also plays while frozen)
+        curveT_ += curveTDir_ * std::min(frameTime, 0.1f) / 5.0f;
+        if (curveT_ > 1) { curveT_ = 2 - curveT_; curveTDir_ = -1; }
+        if (curveT_ < 0) { curveT_ = -curveT_; curveTDir_ = 1; }
+    }
 
     // A press stays owned through the frame it is released on (raygui buttons fire
     // on release); clear it only once that frame is over. This must happen here:
@@ -199,6 +205,7 @@ void App::frame() {
     drawWorld();
     drawStructureOverlay();
     drawToolPreview();
+    drawCurveCard();
     drawComparisonCard();
     drawToolbar();
     drawPanel();
@@ -234,11 +241,16 @@ void App::handleShortcuts() {
         if (colorMode_ == ColorMode::Density && world_.params.model != PhysicsModel::SPH) colorMode_ = ColorMode::Base;
     }
     const int keys[] = {KEY_ONE, KEY_TWO, KEY_THREE, KEY_FOUR, KEY_FIVE, KEY_SIX, KEY_SEVEN, KEY_EIGHT, KEY_NINE, KEY_ZERO};
-    for (int k = 0; k < (int)Tool::Count; k++)
+    for (int k = 0; k < 10; k++)
         if (IsKeyPressed(keys[k])) selectTool((Tool)k);
+    if (IsKeyPressed(KEY_B)) selectTool(Tool::Curve);
     if (IsKeyPressed(KEY_ESCAPE)) {
         if (showHelp_) showHelp_ = false;
         else if (dragging_) dragging_ = false;
+        else if (tool_ == Tool::Curve && hasSelectedCurve()) {
+            selectedCurve_ = -1;  // finish the curve: the next click starts a new one
+            toast("Curve finished: the next click starts a new curve");
+        }
         else if (state_ == RunState::Editing) setState(RunState::Paused);
     }
 }
@@ -252,6 +264,7 @@ void App::setState(RunState s) {
     world_.releaseGrab();
     movingParticle_ = movingBody_ = -1;
     dragging_ = false;
+    curveDrag_ = {};
     accumulator_ = 0;
     RunState old = state_;
     state_ = s;
@@ -289,6 +302,10 @@ bool App::toolAvailable(Tool t, std::string* reason) const {
             if (m != PhysicsModel::Rigid && m != PhysicsModel::SPH) return fail("Shapes need a Rigid-body or SPH scene");
             if (gpuActive_) return fail("Turn off GPU compute to add shapes");
             return true;
+        case Tool::Curve:
+            if (m != PhysicsModel::Rigid && m != PhysicsModel::SPH) return fail("Solid curves need a Rigid-body or SPH scene");
+            if (gpuActive_) return fail("Turn off GPU compute to draw curves");
+            return true;
         default:
             return true;
     }
@@ -310,11 +327,14 @@ void App::loadCurrentScene() {
     world_.releaseGrab();
     movingParticle_ = movingBody_ = -1;
     dragging_ = false;
+    curveDrag_ = {};
     const SceneInfo& info = sceneList()[scene_];
     if (info.defaultCount == 0) sceneCount_ = 0;
     else if (sceneCount_ <= 0) sceneCount_ = info.defaultCount;
     sceneCount_ = info.defaultCount ? std::clamp(sceneCount_, info.minCount, info.maxCount) : 0;
     loadScene(world_, scene_, sceneCount_, seed_);
+    world_.snapCurves();
+    selectedCurve_ = world_.curves.empty() ? -1 : 0;
     energyHistory_.clear();
     stepMsHistory_.clear();
     comparison_.clear();
@@ -348,8 +368,8 @@ bool App::gpuAllowed(std::string* reason) const {
     };
     if (!gpu_.available()) return fail(gpu_.status());
     if (world_.params.model != PhysicsModel::Rigid) return fail("only the Rigid-body model runs on the GPU");
-    if (!world_.links.empty() || !world_.softBodies.empty() || !world_.bodies.empty())
-        return fail("the scene has ropes, soft bodies or shapes (GPU handles plain balls)");
+    if (!world_.links.empty() || !world_.softBodies.empty() || !world_.bodies.empty() || !world_.curves.empty())
+        return fail("the scene has ropes, soft bodies, shapes or curves (GPU handles plain balls)");
     return true;
 }
 
@@ -365,6 +385,7 @@ void App::setGpuEnabled(bool on) {
     world_.releaseGrab();
     movingParticle_ = movingBody_ = -1;
     dragging_ = false;
+    curveDrag_ = {};
     // keep the tool consistent with the state: edit tools only while editing.
     // Remember what the GPU displaced so switching back restores it.
     if (on && !toolAvailable(tool_, nullptr)) {
@@ -447,6 +468,16 @@ void App::handleWorldMouse() {
 
     switch (tool_) {
         case Tool::Grab: {
+            if (pressed) {
+                curveDrag_ = pickCurveHandle(mp);
+                if (curveDrag_.valid()) selectedCurve_ = curveDrag_.curve;
+            }
+            if (curveDrag_.valid()) {
+                // curve handles come first: they are small and drawn on top
+                if (down) moveCurveHandle(clamped);
+                if (released) curveDrag_ = {};
+                break;
+            }
             if (pressed) {
                 int body = world_.pickBody(mp);
                 int particle = body < 0 ? world_.pickParticle(mp, 12) : -1;
@@ -535,6 +566,16 @@ void App::handleWorldMouse() {
         case Tool::Erase:
             if (down && inWorld) eraseAt(mp);
             break;
+        case Tool::Curve:
+            if (pressed) curveToolPress(clamped);
+            if (down && curveDrag_.valid()) moveCurveHandle(clamped);
+            if (released) curveDrag_ = {};
+            // right-click deletes the control point under the cursor
+            if (IsMouseButtonPressed(MOUSE_BUTTON_RIGHT) && inWorld && press_ == Press::None && !showHelp_ && !dropdownOpen_) {
+                CurveHandle h = pickCurveHandle(mp);
+                if (h.valid()) deleteCurvePoint(h);
+            }
+            break;
         default:
             break;
     }
@@ -610,6 +651,7 @@ void App::eraseAt(Vec2 pos) {
         world_.removeBody(body);
         changed = true;
     }
+    eraseCurvePoints(pos, eraseRadius_);
     if (changed) markWorldEdited();
 }
 

@@ -26,6 +26,9 @@ void World::clear() {
     links.clear();
     softBodies.clear();
     bodies.clear();
+    curves.clear();
+    curvePlaced_.clear();
+    curveBodies_.clear();
     grab_ = Grab{};
     mouse = MouseForce{};
     pairs_.clear();
@@ -89,13 +92,16 @@ void World::step() {
     stats_.contacts = stats_.bodyContacts = 0;
     stats_.interactions = 0;
     if (h > 0) {
+        bool curvesMove = beginCurveStep();
         for (int s = 0; s < subs; s++) {
+            if (curvesMove) placeCurves((float)(s + 1) / subs, frameDt);
             switch (params.model) {
                 case PhysicsModel::Rigid: substepRigid(h, s, subs); break;
                 case PhysicsModel::SPH: substepSPH(h, s, subs); break;
                 default: substepForces(h, s, subs); break;
             }
         }
+        if (curvesMove) snapCurves();  // final shape, at rest
         time_ += frameDt;
     }
     grab_.prevTarget = grab_.target;

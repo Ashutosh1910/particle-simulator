@@ -18,8 +18,13 @@ struct Body {
     std::vector<Vec2> normals;  // cached outward edge normals; normals[i] belongs to edge world[i] -> world[i+1]
     float boundRadius = 0;
     uint32_t color = 0;
+    // Bit i set: edge i is glued to a neighbouring piece (the joints between the
+    // pieces of a curve). Such an edge still separates, but it is never used as a
+    // contact face, so nothing snags on (or sinks through) the joints.
+    uint8_t internalEdges = 0;
 
     bool isStatic() const { return invMass == 0; }
+    bool isInternalEdge(size_t i) const { return i < 8 && ((internalEdges >> i) & 1); }
     float mass() const { return invMass > 0 ? 1.0f / invMass : 0.0f; }
     void updateWorld();
     AABB aabb() const;
@@ -46,7 +51,9 @@ struct ContactPoint {
 int collidePolygons(const Body& a, const Body& b, Vec2& normal, ContactPoint out[2]);
 
 // Circle (centre c, radius r) against polygon a. Normal points from a to the circle.
-bool collidePolygonCircle(const Body& a, Vec2 c, float r, Vec2& normal, ContactPoint& out);
+// prevCenter (optional) is where the circle was before this move: if its centre is
+// now inside the polygon, it is pushed back out on the side it came from.
+bool collidePolygonCircle(const Body& a, Vec2 c, float r, Vec2& normal, ContactPoint& out, const Vec2* prevCenter = nullptr);
 
 // True if the world point p lies inside (or on) the polygon.
 bool pointInBody(const Body& b, Vec2 p);

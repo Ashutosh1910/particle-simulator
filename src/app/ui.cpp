@@ -41,12 +41,13 @@ const char* toolLabel(Tool t, PhysicsModel m) {
         case Tool::Polygon: return "8 Polygon";
         case Tool::Wall: return "9 Wall";
         case Tool::Erase: return "0 Erase";
+        case Tool::Curve: return "B Curve";
         default: return "?";
     }
 }
 
 const char* toolTitle(Tool t) {
-    static const char* names[] = {"Grab", "Attract", "Repel", "Spawn", "Rope", "Soft body", "Box", "Polygon", "Wall", "Erase"};
+    static const char* names[] = {"Grab", "Attract", "Repel", "Spawn", "Rope", "Soft body", "Box", "Polygon", "Wall", "Erase", "Bezier curve"};
     return names[(int)t];
 }
 
@@ -91,8 +92,9 @@ void App::drawToolbar() {
     DrawLineEx({0, kToolbarHeight - 1}, {worldRect_.width, kToolbarHeight - 1}, 1, Color{55, 60, 72, 255});
     const PhysicsModel model = world_.params.model;
     const float gap = 6, sep = 22;
-    float available = worldRect_.width - 16 - sep - 9 * gap;
-    float bw = std::clamp(available / 10.0f, 58.0f, 104.0f);
+    const int count = (int)Tool::Count;
+    float available = worldRect_.width - 16 - sep - (count - 1) * gap;
+    float bw = std::clamp(available / count, 52.0f, 104.0f);
     float x = 8, y = 8, h = kToolbarHeight - 16;
     Vector2 mouse = GetMousePosition();
     applyGuiLock();
@@ -342,6 +344,9 @@ float App::drawToolSection(float y) {
             y = noteRow(y, state_ == RunState::Running ? "Drag balls and shapes; release to throw. Pinned points can be dragged too."
                                                       : "While frozen, dragging moves an object to a new place.",
                         kDim);
+            if (!world_.curves.empty())
+                y = noteRow(y, state_ == RunState::Running ? "Round curve handles: drag to reshape it live." : "Round curve handles: drag to reshape it.",
+                            kDim);
             break;
         case Tool::Attract:
         case Tool::Repel:
@@ -380,6 +385,10 @@ float App::drawToolSection(float y) {
             break;
         case Tool::Erase:
             y = sliderRow(y, "Brush radius", &eraseRadius_, 5, 120, "%.0f px");
+            y = noteRow(y, "Removes particles, shapes and curve control points.", kDim);
+            break;
+        case Tool::Curve:
+            y = drawCurveToolSection(y);
             break;
         default:
             break;
@@ -713,6 +722,7 @@ float App::drawViewTab(float y) {
     y = checkRow(y, "Show broad-phase structure (G)", &showStructure_);
     y = noteRow(y, model == PhysicsModel::NBody ? "Draws the Barnes-Hut quadtree." : "Draws the grid cells or tree nodes of the broad phase.", kDim);
     y = checkRow(y, "Show links (ropes, cloth, blobs)", &showLinks_);
+    y = drawCurveViewGroup(y + 4);
     y += 6;
     if (GuiButton({panelX_, y, panelW_, 28}, "Keyboard shortcuts and help (H)")) showHelp_ = true;
     return y + 34;
